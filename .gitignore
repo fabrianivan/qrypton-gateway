@@ -1,0 +1,11 @@
+# Build output
+/bin/
+
+# Generated demo material: contains secret key seeds. Never commit.
+/demo/
+*.key.json
+
+# Postman CLI run reports
+/postman/reports/
+
+.DS_Store

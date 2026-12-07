@@ -1,0 +1,840 @@
+{
+  "info": {
+    "name": "qrypton-gateway",
+    "description": "Exercises a running qrypton-gateway demo stack (start it with `make demo`).\n\nPostman cannot produce post-quantum envelopes itself, so folders 3 to 5 go through `qgw tunnel`, a local plaintext door that seals each request with a client's qrypton keys. Folders 1 and 2 talk to the gateway directly and show that it serves nothing without those keys.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://127.0.0.1:8443"
+    },
+    {
+      "key": "tunnel",
+      "value": "http://127.0.0.1:9090"
+    },
+    {
+      "key": "tunnel_session",
+      "value": "http://127.0.0.1:9091"
+    },
+    {
+      "key": "tunnel_bob",
+      "value": "http://127.0.0.1:9092"
+    },
+    {
+      "key": "refusal",
+      "value": ""
+    },
+    {
+      "key": "epoch",
+      "value": "0"
+    },
+    {
+      "key": "first_epoch",
+      "value": "0"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Gateway: public surface",
+      "description": "The only two things the gateway serves without qrypton.",
+      "item": [
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"reports ok\", () => pm.expect(pm.response.json().status).to.eql(\"ok\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gateway}}/healthz"
+          }
+        },
+        {
+          "name": "Published keys",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const doc = pm.response.json();",
+                  "pm.test(\"answers 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"speaks qgw/1 in both modes\", () => {",
+                  "  pm.expect(doc.protocol).to.eql(\"qgw/1\");",
+                  "  pm.expect(doc.modes).to.have.members([\"envelope\", \"session\"]);",
+                  "});",
+                  "pm.test(\"verifying key is Ed25519 + ML-DSA-87 (2624 bytes)\", () => pm.expect(doc.gateway.verifying_key).to.have.lengthOf(3500));",
+                  "pm.test(\"KEM public key is X25519 + ML-KEM-1024 (1600 bytes)\", () => pm.expect(doc.gateway.kem_public_key).to.have.lengthOf(2136));",
+                  "pm.test(\"fingerprints are SHA3-256\", () => {",
+                  "  pm.expect(doc.gateway.verifying_key_fingerprint).to.match(/^[0-9a-f]{64}$/);",
+                  "  pm.expect(doc.gateway.kem_public_key_fingerprint).to.match(/^[0-9a-f]{64}$/);",
+                  "});",
+                  "pm.test(\"gateway clock is close to this machine's\", () => pm.expect(Math.abs(doc.server_time_ms - Date.now())).to.be.below(doc.limits.clock_skew_seconds * 1000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gateway}}/.well-known/qrypton-gateway"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Gateway: refuses everything unauthenticated",
+      "description": "Sent straight to the gateway, without keys. None of it may reach an upstream.",
+      "item": [
+        {
+          "name": "Plaintext to a routed path",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the gateway serves no plaintext route\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gateway}}/api/echo/hello"
+          }
+        },
+        {
+          "name": "GET on the envelope endpoint",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 405\", () => pm.response.to.have.status(405));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gateway}}/v1/envelope"
+          }
+        },
+        {
+          "name": "A JSON request instead of an envelope",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set(\"now\", String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 415\", () => pm.response.to.have.status(415));",
+                  "pm.test(\"error code is unsupported_media_type\", () => pm.expect(pm.response.json().error).to.eql(\"unsupported_media_type\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "alice"
+              },
+              {
+                "key": "X-Qgw-Timestamp",
+                "value": "{{now}}"
+              }
+            ],
+            "url": "{{gateway}}/v1/envelope",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"method\":\"GET\",\"path\":\"/api/admin/users\"}"
+            }
+          }
+        },
+        {
+          "name": "No timestamp",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"error code is bad_timestamp\", () => pm.expect(pm.response.json().error).to.eql(\"bad_timestamp\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.envelope"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "alice"
+              }
+            ],
+            "url": "{{gateway}}/v1/envelope",
+            "body": {
+              "mode": "raw",
+              "raw": "junk"
+            }
+          }
+        },
+        {
+          "name": "Stale timestamp",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"error code is stale_timestamp\", () => pm.expect(pm.response.json().error).to.eql(\"stale_timestamp\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.envelope"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "alice"
+              },
+              {
+                "key": "X-Qgw-Timestamp",
+                "value": "1000"
+              }
+            ],
+            "url": "{{gateway}}/v1/envelope",
+            "body": {
+              "mode": "raw",
+              "raw": "junk"
+            }
+          }
+        },
+        {
+          "name": "Forged envelope, registered client",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set(\"now\", String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"error code is unauthorized\", () => pm.expect(pm.response.json().error).to.eql(\"unauthorized\"));",
+                  "pm.collectionVariables.set(\"refusal\", pm.response.text());"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.envelope"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "alice"
+              },
+              {
+                "key": "X-Qgw-Timestamp",
+                "value": "{{now}}"
+              }
+            ],
+            "url": "{{gateway}}/v1/envelope",
+            "body": {
+              "mode": "raw",
+              "raw": "this is not a qrypton envelope"
+            }
+          }
+        },
+        {
+          "name": "Forged envelope, unknown client",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set(\"now\", String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"error code is unauthorized\", () => pm.expect(pm.response.json().error).to.eql(\"unauthorized\"));",
+                  "pm.test(\"the answer does not reveal whether the client exists\", () => pm.expect(pm.response.text()).to.eql(pm.collectionVariables.get(\"refusal\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.envelope"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "nobody"
+              },
+              {
+                "key": "X-Qgw-Timestamp",
+                "value": "{{now}}"
+              }
+            ],
+            "url": "{{gateway}}/v1/envelope",
+            "body": {
+              "mode": "raw",
+              "raw": "this is not a qrypton envelope"
+            }
+          }
+        },
+        {
+          "name": "Handshake of the wrong length",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set(\"now\", String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"error code is bad_handshake\", () => pm.expect(pm.response.json().error).to.eql(\"bad_handshake\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.handshake"
+              },
+              {
+                "key": "X-Qgw-Client",
+                "value": "alice"
+              },
+              {
+                "key": "X-Qgw-Timestamp",
+                "value": "{{now}}"
+              }
+            ],
+            "url": "{{gateway}}/v1/session",
+            "body": {
+              "mode": "raw",
+              "raw": "short"
+            }
+          }
+        },
+        {
+          "name": "Frame for a session that does not exist",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"error code is unauthorized\", () => pm.expect(pm.response.json().error).to.eql(\"unauthorized\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.qgw.frame"
+              }
+            ],
+            "url": "{{gateway}}/v1/session/0000000000000000000000000000000000000000000000000000000000000000",
+            "body": {
+              "mode": "raw",
+              "raw": "junk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Tunnel: alice, envelope mode",
+      "description": "Plain HTTP to the local tunnel; every request crosses to the gateway as a signcrypted envelope.",
+      "item": [
+        {
+          "name": "GET through the gateway",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "pm.test(\"the upstream saw the routed path and query\", () => {",
+                  "  pm.expect(seen.path).to.eql(\"/hello\");",
+                  "  pm.expect(seen.query).to.eql(\"name=postman\");",
+                  "});",
+                  "pm.test(\"the gateway vouched for alice, in envelope mode\", () => {",
+                  "  pm.expect(seen.header[\"X-Qgw-Client\"]).to.eql([\"alice\"]);",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"envelope\"]);",
+                  "  pm.expect(seen.header[\"X-Qgw-Request-Id\"][0]).to.match(/^[0-9a-f]{32}$/);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel}}/api/echo/hello?name=postman"
+          }
+        },
+        {
+          "name": "POST a JSON body",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "pm.test(\"the body arrived intact\", () => {",
+                  "  pm.expect(seen.method).to.eql(\"POST\");",
+                  "  pm.expect(JSON.parse(seen.body)).to.eql({ item: \"ml-kem-1024\", qty: 2 });",
+                  "  pm.expect(seen.header[\"Content-Type\"]).to.eql([\"application/json\"]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{tunnel}}/api/echo/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"item\":\"ml-kem-1024\",\"qty\":2}"
+            }
+          }
+        },
+        {
+          "name": "A client cannot choose its identity",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "pm.test(\"the spoofed identity header was replaced\", () => pm.expect(seen.header[\"X-Qgw-Client\"]).to.eql([\"alice\"]));",
+                  "pm.test(\"the spoofed forwarding header was dropped\", () => pm.expect(seen.header).to.not.have.property(\"X-Forwarded-For\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Qgw-Client",
+                "value": "root"
+              },
+              {
+                "key": "X-Forwarded-For",
+                "value": "10.0.0.1"
+              }
+            ],
+            "url": "{{tunnel}}/api/echo/whoami"
+          }
+        },
+        {
+          "name": "Route reserved for alice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "pm.test(\"the prefix is kept on this route\", () => pm.expect(seen.path).to.eql(\"/api/admin/users\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel}}/api/admin/users"
+          }
+        },
+        {
+          "name": "Method the route does not allow",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 405\", () => pm.response.to.have.status(405));",
+                  "pm.test(\"the gateway refused, inside the protected channel\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"gateway\");",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Error\")).to.eql(\"method_not_allowed\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{tunnel}}/api/admin/users",
+            "body": {
+              "mode": "raw",
+              "raw": "x"
+            }
+          }
+        },
+        {
+          "name": "Path without a route",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"the gateway refused, inside the protected channel\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"gateway\");",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Error\")).to.eql(\"no_route\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel}}/internal/metrics"
+          }
+        },
+        {
+          "name": "Upstream status passes through",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 418 from the upstream\", () => {",
+                  "  pm.response.to.have.status(418);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel}}/api/echo/status/418"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Tunnel: alice, session mode",
+      "description": "The same plaintext door, but the tunnel holds a PQ Double Ratchet session with the gateway. The demo gateway takes a KEM ratchet step on every 4th response.",
+      "item": [
+        {
+          "name": "Session request 1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "const epoch = Number(pm.response.headers.get(\"X-Qgw-Session-Epoch\"));",
+                  "pm.test(\"travelled as a ratchet frame\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Tunnel-Mode\")).to.eql(\"session\");",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"session\"]);",
+                  "});",
+                  "pm.collectionVariables.set(\"epoch\", epoch);",
+                  "pm.collectionVariables.set(\"first_epoch\", epoch);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_session}}/api/echo/session?n=1"
+          }
+        },
+        {
+          "name": "Session request 2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "const epoch = Number(pm.response.headers.get(\"X-Qgw-Session-Epoch\"));",
+                  "pm.test(\"travelled as a ratchet frame\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Tunnel-Mode\")).to.eql(\"session\");",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"session\"]);",
+                  "});",
+                  "pm.test(\"the session epoch never goes back\", () => pm.expect(epoch).to.be.at.least(Number(pm.collectionVariables.get(\"epoch\"))));",
+                  "pm.collectionVariables.set(\"epoch\", epoch);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_session}}/api/echo/session?n=2"
+          }
+        },
+        {
+          "name": "Session request 3",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "const epoch = Number(pm.response.headers.get(\"X-Qgw-Session-Epoch\"));",
+                  "pm.test(\"travelled as a ratchet frame\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Tunnel-Mode\")).to.eql(\"session\");",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"session\"]);",
+                  "});",
+                  "pm.test(\"the session epoch never goes back\", () => pm.expect(epoch).to.be.at.least(Number(pm.collectionVariables.get(\"epoch\"))));",
+                  "pm.collectionVariables.set(\"epoch\", epoch);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_session}}/api/echo/session?n=3"
+          }
+        },
+        {
+          "name": "Session request 4",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "const epoch = Number(pm.response.headers.get(\"X-Qgw-Session-Epoch\"));",
+                  "pm.test(\"travelled as a ratchet frame\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Tunnel-Mode\")).to.eql(\"session\");",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"session\"]);",
+                  "});",
+                  "pm.test(\"the session epoch never goes back\", () => pm.expect(epoch).to.be.at.least(Number(pm.collectionVariables.get(\"epoch\"))));",
+                  "pm.collectionVariables.set(\"epoch\", epoch);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_session}}/api/echo/session?n=4"
+          }
+        },
+        {
+          "name": "Session request 5",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "const epoch = Number(pm.response.headers.get(\"X-Qgw-Session-Epoch\"));",
+                  "pm.test(\"travelled as a ratchet frame\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Tunnel-Mode\")).to.eql(\"session\");",
+                  "  pm.expect(seen.header[\"X-Qgw-Mode\"]).to.eql([\"session\"]);",
+                  "});",
+                  "pm.test(\"the session epoch never goes back\", () => pm.expect(epoch).to.be.at.least(Number(pm.collectionVariables.get(\"epoch\"))));",
+                  "pm.test(\"a KEM ratchet step happened within five exchanges\", () => pm.expect(epoch).to.be.above(Number(pm.collectionVariables.get(\"first_epoch\"))));",
+                  "pm.collectionVariables.set(\"epoch\", epoch);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_session}}/api/echo/session?n=5"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Tunnel: bob",
+      "description": "A second registered client with fewer rights.",
+      "item": [
+        {
+          "name": "Bob on the shared route",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const seen = pm.response.json();",
+                  "pm.test(\"answers 200 from the upstream\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"upstream\");",
+                  "});",
+                  "pm.test(\"the gateway vouched for bob\", () => pm.expect(seen.header[\"X-Qgw-Client\"]).to.eql([\"bob\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_bob}}/api/echo/whoami"
+          }
+        },
+        {
+          "name": "Bob on alice's route",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"answers 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"the gateway refused, inside the protected channel\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Source\")).to.eql(\"gateway\");",
+                  "  pm.expect(pm.response.headers.get(\"X-Qgw-Error\")).to.eql(\"forbidden\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{tunnel_bob}}/api/admin/users"
+          }
+        }
+      ]
+    }
+  ]
+}

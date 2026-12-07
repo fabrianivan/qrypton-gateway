@@ -1,0 +1,3 @@
+[submodule "third_party/qrypton"]
+	path = third_party/qrypton
+	url = https://github.com/code-alchemica/qrypton.git
